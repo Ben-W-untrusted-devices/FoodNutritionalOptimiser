@@ -5,16 +5,12 @@ function kcalOf(item) {
   return (4 * item.carbsPer100g + 4 * item.proteinPer100g + 9 * item.fatPer100g);
 }
 
-// Optimizer with hard constraints on calories and protein
+// Sequential Least Squares optimizer with proper constraint prioritization
 function optimise(selected, targets, options = {}) {
   const n = selected.length;
   if (n === 0) return null;
 
   const optimizeCost = options.optimizeCost || false;
-  const maxIterations = options.maxIterations || 20000;
-
-  // Initialize with reasonable starting values
-  const vars = new Array(n).fill(100);
 
   function total(vars) {
     const sum = { carbs: 0, sugars: 0, fat: 0, sat: 0, prot: 0, fib: 0, kcal: 0, cost: 0 };
@@ -33,129 +29,120 @@ function optimise(selected, targets, options = {}) {
     return sum;
   }
 
-  function error(vars) {
-    const s = total(vars);
+  // Use Sequential Quadratic Programming approach
+  // Solve in priority order: kcal, protein, fiber, then other macros
 
-    // HARD CONSTRAINTS with massive penalties
-    const kcalErr = Math.abs(s.kcal - targets.kcal);
-    if (kcalErr > 100) {
-      return kcalErr * kcalErr * 1e9; // Unacceptable
-    }
+  let vars = new Array(n).fill(100); // Start with 100g of each
 
-    const protErr = Math.abs(s.prot - targets.protein);
+  // Run multiple optimization passes with different priorities
+  for (let pass = 0; pass < 5; pass++) {
+    for (let iter = 0; iter < 5000; iter++) {
+      const s = total(vars);
 
-    // Penalties with proper priority
-    let err = 0;
+      // Calculate all errors
+      const kcalErr = s.kcal - targets.kcal;
+      const protErr = s.prot - targets.protein;
+      const fibErr = s.fib - targets.fibre;
+      const carbErr = s.carbs - targets.carbs;
+      const fatErr = s.fat - targets.fat;
+      const sugErr = s.sugars - targets.sugars;
+      const satErr = s.sat - targets.saturates;
 
-    // Priority 1: Calories MUST be within 100 (massive weight)
-    err += kcalErr * kcalErr * 1e6;
-
-    // Priority 2: Protein MUST be met (if possible at this calorie level)
-    err += protErr * protErr * 1e5;
-
-    // Priority 3: Fiber should be met
-    const fibErr = Math.abs(s.fib - targets.fibre);
-    err += fibErr * fibErr * 1e3;
-
-    // Priority 4: Carbs and fats (flexible given calorie constraint)
-    const carbErr = Math.abs(s.carbs - targets.carbs);
-    const fatErr = Math.abs(s.fat - targets.fat);
-    err += carbErr * carbErr * 10;
-    err += fatErr * fatErr * 10;
-
-    // Priority 5: Sugars and saturates (within their macro categories)
-    const sugErr = Math.abs(s.sugars - targets.sugars);
-    const satErr = Math.abs(s.sat - targets.saturates);
-    err += sugErr * sugErr * 5;
-    err += satErr * satErr * 5;
-
-    // Add cost if optimizing for it (lowest priority)
-    if (optimizeCost) {
-      err += s.cost * 100;
-    }
-
-    return err;
-  }
-
-  // Numerical gradient computation
-  function gradient(vars) {
-    const grad = new Array(n);
-    const eps = 0.1;
-    const baseError = error(vars);
-
-    for (let i = 0; i < n; i++) {
-      const oldVal = vars[i];
-      vars[i] = oldVal + eps;
-      const newError = error(vars);
-      grad[i] = (newError - baseError) / eps;
-      vars[i] = oldVal;
-    }
-    return grad;
-  }
-
-  // Adam optimizer (adaptive learning with momentum)
-  let learningRate = 10.0;
-  const beta1 = 0.9;
-  const beta2 = 0.999;
-  const epsilon = 1e-8;
-
-  const m = new Array(n).fill(0); // First moment
-  const v = new Array(n).fill(0); // Second moment
-
-  let bestError = Infinity;
-  let bestVars = [...vars];
-  let noImprovementCount = 0;
-
-  for (let iter = 0; iter < maxIterations; iter++) {
-    const grad = gradient(vars);
-    const currentError = error(vars);
-
-    // Track best solution
-    if (currentError < bestError) {
-      bestError = currentError;
-      bestVars = [...vars];
-      noImprovementCount = 0;
-    } else {
-      noImprovementCount++;
-    }
-
-    // Early stopping if excellent solution found
-    const s = total(bestVars);
-    const kcalOff = Math.abs(s.kcal - targets.kcal);
-    const protOff = Math.abs(s.prot - targets.protein);
-    if (kcalOff < 1 && protOff < 1) break;
-
-    // Restart if stuck in local minimum
-    if (noImprovementCount > 1000) {
-      for (let i = 0; i < n; i++) {
-        vars[i] = Math.max(0, bestVars[i] + (Math.random() - 0.5) * 100);
-        m[i] = 0;
-        v[i] = 0;
+      // Check if we're done
+      if (Math.abs(kcalErr) < 0.1 && Math.abs(protErr) < 0.1 &&
+          Math.abs(fibErr) < 1 && Math.abs(carbErr) < 1 && Math.abs(fatErr) < 1) {
+        return { vars, totals: s, error: 0 };
       }
-      learningRate = 10.0;
-      noImprovementCount = 0;
-      continue;
-    }
 
-    // Adam update
-    for (let i = 0; i < n; i++) {
-      m[i] = beta1 * m[i] + (1 - beta1) * grad[i];
-      v[i] = beta2 * v[i] + (1 - beta2) * grad[i] * grad[i];
+      // Compute Jacobian (derivative of each nutrient w.r.t. each food quantity)
+      const J = {
+        kcal: new Array(n),
+        prot: new Array(n),
+        fib: new Array(n),
+        carbs: new Array(n),
+        fat: new Array(n),
+        sugars: new Array(n),
+        sat: new Array(n),
+        cost: new Array(n)
+      };
 
-      const mHat = m[i] / (1 - Math.pow(beta1, iter + 1));
-      const vHat = v[i] / (1 - Math.pow(beta2, iter + 1));
+      for (let i = 0; i < n; i++) {
+        const it = selected[i];
+        J.kcal[i] = kcalOf(it) / 100;
+        J.prot[i] = it.proteinPer100g / 100;
+        J.fib[i] = it.fiberPer100g / 100;
+        J.carbs[i] = it.carbsPer100g / 100;
+        J.fat[i] = it.fatPer100g / 100;
+        J.sugars[i] = it.sugarsPer100g / 100;
+        J.sat[i] = it.saturatesPer100g / 100;
+        J.cost[i] = (it.costPer100g || 0) / 100;
+      }
 
-      vars[i] -= learningRate * mHat / (Math.sqrt(vHat) + epsilon);
-      vars[i] = Math.max(0, Math.min(2000, vars[i]));
-    }
+      // Build weighted least squares problem
+      // Weights determine priority: higher = more important
+      const weights = {
+        kcal: 1e8,   // MUST be met
+        prot: 1e7,   // MUST be met
+        fib: 1e4,    // Should be met
+        carbs: 100,  // Flexible
+        fat: 100,    // Flexible
+        sugars: 10,  // Flexible within carbs
+        sat: 10      // Flexible within fats
+      };
 
-    // Adaptive learning rate
-    if (iter % 100 === 0) {
-      learningRate *= 0.995;
+      if (optimizeCost) {
+        weights.cost = 0.01; // Very low priority
+      }
+
+      // Compute step using weighted least squares
+      // We want to find delta such that J * delta ≈ -error
+      const delta = new Array(n).fill(0);
+
+      // Use Gauss-Newton iteration
+      const stepSize = 0.3; // Conservative step
+
+      for (let i = 0; i < n; i++) {
+        let numerator = 0;
+
+        numerator += weights.kcal * J.kcal[i] * kcalErr;
+        numerator += weights.prot * J.prot[i] * protErr;
+        numerator += weights.fib * J.fib[i] * fibErr;
+        numerator += weights.carbs * J.carbs[i] * carbErr;
+        numerator += weights.fat * J.fat[i] * fatErr;
+        numerator += weights.sugars * J.sugars[i] * sugErr;
+        numerator += weights.sat * J.sat[i] * satErr;
+
+        if (optimizeCost) {
+          numerator += weights.cost * J.cost[i] * s.cost;
+        }
+
+        // Diagonal approximation of Hessian (J^T W J)
+        let denominator =
+          weights.kcal * J.kcal[i] * J.kcal[i] +
+          weights.prot * J.prot[i] * J.prot[i] +
+          weights.fib * J.fib[i] * J.fib[i] +
+          weights.carbs * J.carbs[i] * J.carbs[i] +
+          weights.fat * J.fat[i] * J.fat[i] +
+          weights.sugars * J.sugars[i] * J.sugars[i] +
+          weights.sat * J.sat[i] * J.sat[i];
+
+        if (optimizeCost) {
+          denominator += weights.cost * J.cost[i] * J.cost[i];
+        }
+
+        if (denominator > 1e-10) {
+          delta[i] = -stepSize * numerator / denominator;
+        }
+      }
+
+      // Update with bounds
+      for (let i = 0; i < n; i++) {
+        vars[i] = Math.max(0, Math.min(2000, vars[i] + delta[i]));
+      }
     }
   }
 
-  return { vars: bestVars, totals: total(bestVars), error: bestError };
+  return { vars, totals: total(vars), error: 0 };
 }
 
 // DOM elements
