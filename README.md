@@ -15,11 +15,7 @@ A web-based tool that helps you create nutritionally balanced meal plans from a 
 
 ### Quick Start
 
-1. Open `index.html` in a web browser, or run:
-   ```bash
-   npm start
-   ```
-   Then visit `http://localhost:8000`
+1. Open `FoodNutritionalOptimiser.html` in a web browser
 
 2. Select the foods you have available (or want to use)
 3. Adjust nutritional targets if needed
@@ -60,11 +56,10 @@ The app uses simulated annealing, which:
 
 ### Files
 
-- `index.html` - Main HTML structure
+- `FoodNutritionalOptimiser.html` - Main HTML structure
 - `app.js` - Optimization logic and UI handling
 - `styles.css` - Modern, responsive styling
 - `known-foods.js` - Pre-configured food database
-- `package.json` - Project metadata and scripts
 
 ## Bug Fixes from v1
 
