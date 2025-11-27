@@ -5,16 +5,16 @@ function kcalOf(item) {
   return (4 * item.carbsPer100g + 4 * item.proteinPer100g + 9 * item.fatPer100g);
 }
 
-// Optimization algorithm using simulated annealing for better convergence
+// Optimizer with hard constraints on calories and protein
 function optimise(selected, targets, options = {}) {
   const n = selected.length;
   if (n === 0) return null;
 
   const optimizeCost = options.optimizeCost || false;
-  const maxIterations = options.maxIterations || 5000;
+  const maxIterations = options.maxIterations || 20000;
 
-  // Initialize with equal portions
-  const vars = new Array(n).fill(50);
+  // Initialize with reasonable starting values
+  const vars = new Array(n).fill(100);
 
   function total(vars) {
     const sum = { carbs: 0, sugars: 0, fat: 0, sat: 0, prot: 0, fib: 0, kcal: 0, cost: 0 };
@@ -36,61 +36,126 @@ function optimise(selected, targets, options = {}) {
   function error(vars) {
     const s = total(vars);
 
-    // Hard constraint: kcal must be close to target
+    // HARD CONSTRAINTS with massive penalties
     const kcalErr = Math.abs(s.kcal - targets.kcal);
-    if (kcalErr > 100) return kcalErr * kcalErr * 1e6;
+    if (kcalErr > 100) {
+      return kcalErr * kcalErr * 1e9; // Unacceptable
+    }
 
-    // Soft constraints: minimize squared errors with weights
-    const wCarbs = 1, wSug = 0.5, wFat = 1, wSat = 3, wProt = 2, wFib = 2;
-    let err = wCarbs * (s.carbs - targets.carbs) ** 2 +
-              wSug * (s.sugars - targets.sugars) ** 2 +
-              wFat * (s.fat - targets.fat) ** 2 +
-              wSat * (s.sat - targets.saturates) ** 2 +
-              wProt * (s.prot - targets.protein) ** 2 +
-              wFib * (s.fib - targets.fibre) ** 2;
+    const protErr = Math.abs(s.prot - targets.protein);
 
-    // Add cost to error if optimizing for cost
+    // Penalties with proper priority
+    let err = 0;
+
+    // Priority 1: Calories MUST be within 100 (massive weight)
+    err += kcalErr * kcalErr * 1e6;
+
+    // Priority 2: Protein MUST be met (if possible at this calorie level)
+    err += protErr * protErr * 1e5;
+
+    // Priority 3: Fiber should be met
+    const fibErr = Math.abs(s.fib - targets.fibre);
+    err += fibErr * fibErr * 1e3;
+
+    // Priority 4: Carbs and fats (flexible given calorie constraint)
+    const carbErr = Math.abs(s.carbs - targets.carbs);
+    const fatErr = Math.abs(s.fat - targets.fat);
+    err += carbErr * carbErr * 10;
+    err += fatErr * fatErr * 10;
+
+    // Priority 5: Sugars and saturates (within their macro categories)
+    const sugErr = Math.abs(s.sugars - targets.sugars);
+    const satErr = Math.abs(s.sat - targets.saturates);
+    err += sugErr * sugErr * 5;
+    err += satErr * satErr * 5;
+
+    // Add cost if optimizing for it (lowest priority)
     if (optimizeCost) {
-      err += s.cost * 100; // Weight cost appropriately
+      err += s.cost * 100;
     }
 
     return err;
   }
 
-  // Simulated annealing
-  let temperature = 100;
-  const coolingRate = 0.9995;
-  let currentError = error(vars);
+  // Numerical gradient computation
+  function gradient(vars) {
+    const grad = new Array(n);
+    const eps = 0.1;
+    const baseError = error(vars);
 
-  for (let iter = 0; iter < maxIterations; iter++) {
-    // Cool down
-    if (iter % 100 === 0) {
-      temperature *= coolingRate;
+    for (let i = 0; i < n; i++) {
+      const oldVal = vars[i];
+      vars[i] = oldVal + eps;
+      const newError = error(vars);
+      grad[i] = (newError - baseError) / eps;
+      vars[i] = oldVal;
     }
-
-    // Try to modify a random variable
-    const i = Math.floor(Math.random() * n);
-    const old = vars[i];
-
-    // Adaptive step size based on temperature
-    const step = (Math.random() - 0.5) * temperature;
-    vars[i] = Math.max(0, Math.min(1000, old + step)); // Cap at 1kg
-
-    const newError = error(vars);
-    const delta = newError - currentError;
-
-    // Accept if better, or accept with probability based on temperature
-    if (delta < 0 || Math.random() < Math.exp(-delta / temperature)) {
-      currentError = newError;
-    } else {
-      vars[i] = old;
-    }
-
-    // Early stopping if we found a very good solution
-    if (currentError < 1) break;
+    return grad;
   }
 
-  return { vars, totals: total(vars), error: currentError };
+  // Adam optimizer (adaptive learning with momentum)
+  let learningRate = 10.0;
+  const beta1 = 0.9;
+  const beta2 = 0.999;
+  const epsilon = 1e-8;
+
+  const m = new Array(n).fill(0); // First moment
+  const v = new Array(n).fill(0); // Second moment
+
+  let bestError = Infinity;
+  let bestVars = [...vars];
+  let noImprovementCount = 0;
+
+  for (let iter = 0; iter < maxIterations; iter++) {
+    const grad = gradient(vars);
+    const currentError = error(vars);
+
+    // Track best solution
+    if (currentError < bestError) {
+      bestError = currentError;
+      bestVars = [...vars];
+      noImprovementCount = 0;
+    } else {
+      noImprovementCount++;
+    }
+
+    // Early stopping if excellent solution found
+    const s = total(bestVars);
+    const kcalOff = Math.abs(s.kcal - targets.kcal);
+    const protOff = Math.abs(s.prot - targets.protein);
+    if (kcalOff < 1 && protOff < 1) break;
+
+    // Restart if stuck in local minimum
+    if (noImprovementCount > 1000) {
+      for (let i = 0; i < n; i++) {
+        vars[i] = Math.max(0, bestVars[i] + (Math.random() - 0.5) * 100);
+        m[i] = 0;
+        v[i] = 0;
+      }
+      learningRate = 10.0;
+      noImprovementCount = 0;
+      continue;
+    }
+
+    // Adam update
+    for (let i = 0; i < n; i++) {
+      m[i] = beta1 * m[i] + (1 - beta1) * grad[i];
+      v[i] = beta2 * v[i] + (1 - beta2) * grad[i] * grad[i];
+
+      const mHat = m[i] / (1 - Math.pow(beta1, iter + 1));
+      const vHat = v[i] / (1 - Math.pow(beta2, iter + 1));
+
+      vars[i] -= learningRate * mHat / (Math.sqrt(vHat) + epsilon);
+      vars[i] = Math.max(0, Math.min(2000, vars[i]));
+    }
+
+    // Adaptive learning rate
+    if (iter % 100 === 0) {
+      learningRate *= 0.995;
+    }
+  }
+
+  return { vars: bestVars, totals: total(bestVars), error: bestError };
 }
 
 // DOM elements
