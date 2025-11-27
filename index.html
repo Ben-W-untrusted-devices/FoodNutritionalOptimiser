@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Food Nutritional Optimizer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="container">
+    <h1>Food Nutritional Optimizer</h1>
+    <p>Select foods and target nutritional values to optimize your daily meal plan.</p>
+
+    <div class="section">
+      <h2>Add Custom Foods (Optional)</h2>
+      <div class="row">
+        <textarea id="jsonInput" rows="6" cols="60" placeholder='Paste JSON array here, e.g.: [{"name": "Apple", "carbsPer100g": 14, "sugarsPer100g": 10, "fatPer100g": 0.2, "saturatesPer100g": 0, "proteinPer100g": 0.3, "fiberPer100g": 2.4, "costPer100g": 0.5}]'></textarea>
+      </div>
+      <div class="row">
+        <button id="loadBtn">Load Foods</button>
+      </div>
+      <div id="error" class="error" style="display: none;"></div>
+    </div>
+
+    <div class="section">
+      <h2>Available Foods</h2>
+      <div class="select-controls">
+        <button id="selectAll">Select All</button>
+        <button id="selectNone">Select None</button>
+      </div>
+      <div class="food-list" id="foodList"></div>
+    </div>
+
+    <div class="section">
+      <div class="targets">
+        <h2>Daily Nutritional Targets</h2>
+        <div class="target-grid">
+          <div class="target-item">
+            <label for="tCarbs">Carbs (g):</label>
+            <input type="number" id="tCarbs" value="260" min="0" />
+          </div>
+          <div class="target-item">
+            <label for="tSugars">Sugars (g):</label>
+            <input type="number" id="tSugars" value="90" min="0" />
+          </div>
+          <div class="target-item">
+            <label for="tFat">Fat (g):</label>
+            <input type="number" id="tFat" value="70" min="0" />
+          </div>
+          <div class="target-item">
+            <label for="tSaturates">Saturates (g):</label>
+            <input type="number" id="tSaturates" value="20" min="0" />
+          </div>
+          <div class="target-item">
+            <label for="tProtein">Protein (g):</label>
+            <input type="number" id="tProtein" value="50" min="0" />
+          </div>
+          <div class="target-item">
+            <label for="tFibre">Fibre (g):</label>
+            <input type="number" id="tFibre" value="30" min="0" />
+          </div>
+          <div class="target-item">
+            <label for="tKcal">Calories:</label>
+            <input type="number" id="tKcal" value="2000" min="0" />
+          </div>
+        </div>
+
+        <div class="optimization-controls">
+          <button id="optBtn">Optimize</button>
+          <label>
+            <input type="checkbox" id="optimizeCost" />
+            Minimize cost
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <div id="result" class="result empty"></div>
+  </div>
+
+  <script src="known-foods.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
