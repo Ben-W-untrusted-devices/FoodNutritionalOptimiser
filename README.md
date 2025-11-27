@@ -68,7 +68,3 @@ The app uses simulated annealing, which:
 - Improved optimization algorithm from basic hill-climbing to simulated annealing
 - Added proper error handling and input validation
 - Separated concerns (HTML/CSS/JS in separate files)
-
-## License
-
-MIT
