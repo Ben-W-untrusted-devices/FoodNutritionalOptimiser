@@ -5,7 +5,7 @@ function kcalOf(item) {
   return (4 * item.carbsPer100g + 4 * item.proteinPer100g + 9 * item.fatPer100g);
 }
 
-// Sequential Least Squares optimizer with proper constraint prioritization
+// Solve using proper gradient descent with line search
 function optimise(selected, targets, options = {}) {
   const n = selected.length;
   if (n === 0) return null;
@@ -29,120 +29,101 @@ function optimise(selected, targets, options = {}) {
     return sum;
   }
 
-  // Use Sequential Quadratic Programming approach
-  // Solve in priority order: kcal, protein, fiber, then other macros
+  // Calculate objective function - weighted sum of squared errors
+  function objective(vars) {
+    const s = total(vars);
 
-  let vars = new Array(n).fill(100); // Start with 100g of each
+    const kcalErr = (s.kcal - targets.kcal);
+    const protErr = (s.prot - targets.protein);
+    const fibErr = (s.fib - targets.fibre);
+    const carbErr = (s.carbs - targets.carbs);
+    const fatErr = (s.fat - targets.fat);
+    const sugErr = (s.sugars - targets.sugars);
+    const satErr = (s.sat - targets.saturates);
 
-  // Run multiple optimization passes with different priorities
-  for (let pass = 0; pass < 5; pass++) {
-    for (let iter = 0; iter < 5000; iter++) {
-      const s = total(vars);
+    // These weights matter! Calories and protein are 1 million times more important than sugars/sats
+    return 1000000 * kcalErr * kcalErr +
+           100000 * protErr * protErr +
+           1000 * fibErr * fibErr +
+           100 * carbErr * carbErr +
+           100 * fatErr * fatErr +
+           1 * sugErr * sugErr +
+           1 * satErr * satErr +
+           (optimizeCost ? 0.01 * s.cost * s.cost : 0);
+  }
 
-      // Calculate all errors
-      const kcalErr = s.kcal - targets.kcal;
-      const protErr = s.prot - targets.protein;
-      const fibErr = s.fib - targets.fibre;
-      const carbErr = s.carbs - targets.carbs;
-      const fatErr = s.fat - targets.fat;
-      const sugErr = s.sugars - targets.sugars;
-      const satErr = s.sat - targets.saturates;
+  // Compute gradient numerically
+  function gradient(vars) {
+    const grad = new Array(n);
+    const eps = 0.01;
+    const f0 = objective(vars);
 
-      // Check if we're done
-      if (Math.abs(kcalErr) < 0.1 && Math.abs(protErr) < 0.1 &&
-          Math.abs(fibErr) < 1 && Math.abs(carbErr) < 1 && Math.abs(fatErr) < 1) {
-        return { vars, totals: s, error: 0 };
-      }
+    for (let i = 0; i < n; i++) {
+      const old = vars[i];
+      vars[i] = old + eps;
+      const f1 = objective(vars);
+      grad[i] = (f1 - f0) / eps;
+      vars[i] = old;
+    }
 
-      // Compute Jacobian (derivative of each nutrient w.r.t. each food quantity)
-      const J = {
-        kcal: new Array(n),
-        prot: new Array(n),
-        fib: new Array(n),
-        carbs: new Array(n),
-        fat: new Array(n),
-        sugars: new Array(n),
-        sat: new Array(n),
-        cost: new Array(n)
-      };
+    return grad;
+  }
 
-      for (let i = 0; i < n; i++) {
-        const it = selected[i];
-        J.kcal[i] = kcalOf(it) / 100;
-        J.prot[i] = it.proteinPer100g / 100;
-        J.fib[i] = it.fiberPer100g / 100;
-        J.carbs[i] = it.carbsPer100g / 100;
-        J.fat[i] = it.fatPer100g / 100;
-        J.sugars[i] = it.sugarsPer100g / 100;
-        J.sat[i] = it.saturatesPer100g / 100;
-        J.cost[i] = (it.costPer100g || 0) / 100;
-      }
+  // Line search to find good step size
+  function lineSearch(vars, grad) {
+    let alpha = 10.0; // Start with large step
+    const beta = 0.5;
+    const currentObj = objective(vars);
 
-      // Build weighted least squares problem
-      // Weights determine priority: higher = more important
-      const weights = {
-        kcal: 1e8,   // MUST be met
-        prot: 1e7,   // MUST be met
-        fib: 1e4,    // Should be met
-        carbs: 100,  // Flexible
-        fat: 100,    // Flexible
-        sugars: 10,  // Flexible within carbs
-        sat: 10      // Flexible within fats
-      };
+    for (let i = 0; i < 20; i++) {
+      const testVars = [];
+      let valid = true;
 
-      if (optimizeCost) {
-        weights.cost = 0.01; // Very low priority
-      }
-
-      // Compute step using weighted least squares
-      // We want to find delta such that J * delta ≈ -error
-      const delta = new Array(n).fill(0);
-
-      // Use Gauss-Newton iteration
-      const stepSize = 0.3; // Conservative step
-
-      for (let i = 0; i < n; i++) {
-        let numerator = 0;
-
-        numerator += weights.kcal * J.kcal[i] * kcalErr;
-        numerator += weights.prot * J.prot[i] * protErr;
-        numerator += weights.fib * J.fib[i] * fibErr;
-        numerator += weights.carbs * J.carbs[i] * carbErr;
-        numerator += weights.fat * J.fat[i] * fatErr;
-        numerator += weights.sugars * J.sugars[i] * sugErr;
-        numerator += weights.sat * J.sat[i] * satErr;
-
-        if (optimizeCost) {
-          numerator += weights.cost * J.cost[i] * s.cost;
+      for (let j = 0; j < n; j++) {
+        const newVal = vars[j] - alpha * grad[j];
+        if (newVal < 0 || newVal > 5000) {
+          valid = false;
+          break;
         }
-
-        // Diagonal approximation of Hessian (J^T W J)
-        let denominator =
-          weights.kcal * J.kcal[i] * J.kcal[i] +
-          weights.prot * J.prot[i] * J.prot[i] +
-          weights.fib * J.fib[i] * J.fib[i] +
-          weights.carbs * J.carbs[i] * J.carbs[i] +
-          weights.fat * J.fat[i] * J.fat[i] +
-          weights.sugars * J.sugars[i] * J.sugars[i] +
-          weights.sat * J.sat[i] * J.sat[i];
-
-        if (optimizeCost) {
-          denominator += weights.cost * J.cost[i] * J.cost[i];
-        }
-
-        if (denominator > 1e-10) {
-          delta[i] = -stepSize * numerator / denominator;
-        }
+        testVars[j] = newVal;
       }
 
-      // Update with bounds
-      for (let i = 0; i < n; i++) {
-        vars[i] = Math.max(0, Math.min(2000, vars[i] + delta[i]));
+      if (valid && objective(testVars) < currentObj) {
+        return alpha;
       }
+
+      alpha *= beta;
+    }
+
+    return alpha;
+  }
+
+  // Start from zero and work up
+  let x = new Array(n).fill(1);
+
+  for (let iter = 0; iter < 10000; iter++) {
+    const grad = gradient(x);
+    const alpha = lineSearch(x, grad);
+
+    // Update
+    let maxChange = 0;
+    for (let i = 0; i < n; i++) {
+      const old = x[i];
+      x[i] = Math.max(0, Math.min(5000, x[i] - alpha * grad[i]));
+      maxChange = Math.max(maxChange, Math.abs(x[i] - old));
+    }
+
+    // Check convergence
+    const s = total(x);
+    const kcalErr = Math.abs(s.kcal - targets.kcal);
+    const protErr = Math.abs(s.prot - targets.protein);
+
+    if (kcalErr < 0.1 && protErr < 0.1 && maxChange < 0.01) {
+      break;
     }
   }
 
-  return { vars, totals: total(vars), error: 0 };
+  return { vars: x, totals: total(x), error: 0 };
 }
 
 // DOM elements
@@ -178,6 +159,9 @@ function renderFoodList(data) {
     return;
   }
 
+  // Pre-select specific test foods
+  const preselect = ['Weizenmehl (Type 405)', 'Rapeseed oil', 'Refined sugar', 'Protein powder (vegan, Decathlon)'];
+
   data.forEach((f, idx) => {
     const div = document.createElement('div');
     div.className = 'food-item';
@@ -185,6 +169,7 @@ function renderFoodList(data) {
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.id = 'f' + idx;
+    cb.checked = preselect.includes(f.name);
 
     const lbl = document.createElement('label');
     lbl.htmlFor = cb.id;
