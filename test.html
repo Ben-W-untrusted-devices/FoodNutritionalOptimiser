@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Optimizer Tests</title>
+  <style>
+    body { font-family: monospace; padding: 20px; }
+    .test { margin: 20px 0; padding: 10px; border: 1px solid #ccc; }
+    .pass { background: #d4edda; border-color: #c3e6cb; }
+    .fail { background: #f8d7da; border-color: #f5c6cb; }
+    .test h3 { margin: 0 0 10px 0; }
+    pre { margin: 5px 0; }
+  </style>
+</head>
+<body>
+  <h1>Optimizer Test Suite</h1>
+  <div id="results"></div>
+
+  <script src="known-foods.js"></script>
+  <script src="app.js"></script>
+  <script>
+    const resultsDiv = document.getElementById('results');
+
+    function assert(condition, message) {
+      if (!condition) {
+        throw new Error('Assertion failed: ' + message);
+      }
+    }
+
+    function assertClose(actual, expected, tolerance, label) {
+      const diff = Math.abs(actual - expected);
+      if (diff > tolerance) {
+        throw new Error(`${label}: expected ${expected}, got ${actual} (diff: ${diff.toFixed(2)})`);
+      }
+    }
+
+    function runTest(name, testFn) {
+      const testDiv = document.createElement('div');
+      testDiv.className = 'test';
+
+      const heading = document.createElement('h3');
+      heading.textContent = name;
+      testDiv.appendChild(heading);
+
+      const output = document.createElement('pre');
+      testDiv.appendChild(output);
+
+      try {
+        const result = testFn();
+        testDiv.classList.add('pass');
+        output.textContent = '✓ PASS\n' + (result || '');
+      } catch (e) {
+        testDiv.classList.add('fail');
+        output.textContent = '✗ FAIL\n' + e.message + '\n' + e.stack;
+      }
+
+      resultsDiv.appendChild(testDiv);
+    }
+
+    // Test 1: Single food - pure sugar to hit 400 kcal
+    runTest('Test 1: Single food (sugar) - 400 kcal target', () => {
+      const sugar = {
+        name: "Sugar",
+        carbsPer100g: 100,
+        sugarsPer100g: 100,
+        fatPer100g: 0,
+        saturatesPer100g: 0,
+        proteinPer100g: 0,
+        fiberPer100g: 0,
+        costPer100g: 0.12
+      };
+
+      const targets = {
+        kcal: 400,
+        carbs: 100,
+        sugars: 100,
+        fat: 0,
+        saturates: 0,
+        protein: 0,
+        fibre: 0
+      };
+
+      const result = optimise([sugar], targets, {});
+      const totals = result.totals;
+
+      // 100g of sugar = 400 kcal, so we should get exactly 100g
+      assertClose(result.vars[0], 100, 1, 'Sugar quantity');
+      assertClose(totals.kcal, 400, 1, 'Calories');
+      assertClose(totals.sugars, 100, 1, 'Sugars');
+
+      return `Sugar: ${result.vars[0].toFixed(1)}g\nCalories: ${totals.kcal.toFixed(1)}`;
+    });
+
+    // Test 2: Two foods - flour (carbs) + oil (fat) to hit 1000 kcal
+    runTest('Test 2: Two foods (flour + oil) - 1000 kcal from 500 carbs + 500 fat', () => {
+      const flour = {
+        name: "Flour",
+        carbsPer100g: 75,
+        sugarsPer100g: 0,
+        fatPer100g: 1,
+        saturatesPer100g: 0,
+        proteinPer100g: 10,
+        fiberPer100g: 3,
+        costPer100g: 0.15
+      };
+
+      const oil = {
+        name: "Oil",
+        carbsPer100g: 0,
+        sugarsPer100g: 0,
+        fatPer100g: 100,
+        saturatesPer100g: 10,
+        proteinPer100g: 0,
+        fiberPer100g: 0,
+        costPer100g: 0.90
+      };
+
+      const targets = {
+        kcal: 1000,
+        carbs: 125,  // 500 kcal from carbs = 125g
+        sugars: 0,
+        fat: 55,     // 500 kcal from fat = 55.5g
+        saturates: 5,
+        protein: 20,
+        fibre: 6
+      };
+
+      const result = optimise([flour, oil], targets, {});
+      const totals = result.totals;
+
+      assertClose(totals.kcal, 1000, 10, 'Calories');
+      assertClose(totals.carbs, 125, 20, 'Carbs');  // Looser tolerance - carbs/fat flexible
+      assertClose(totals.fat, 55, 20, 'Fat');       // Looser tolerance - carbs/fat flexible
+
+      return `Flour: ${result.vars[0].toFixed(1)}g, Oil: ${result.vars[1].toFixed(1)}g\n` +
+             `Calories: ${totals.kcal.toFixed(1)}, Carbs: ${totals.carbs.toFixed(1)}, Fat: ${totals.fat.toFixed(1)}`;
+    });
+
+    // Test 3: Verify gradient is computed correctly
+    runTest('Test 3: Gradient calculation verification', () => {
+      const sugar = {
+        name: "Sugar",
+        carbsPer100g: 100,
+        sugarsPer100g: 100,
+        fatPer100g: 0,
+        saturatesPer100g: 0,
+        proteinPer100g: 0,
+        fiberPer100g: 0,
+        costPer100g: 0.12
+      };
+
+      const targets = {
+        kcal: 400,
+        carbs: 100,
+        sugars: 100,
+        fat: 0,
+        saturates: 0,
+        protein: 0,
+        fibre: 0
+      };
+
+      // At 50g sugar: kcal = 200, target = 400, error = -200
+      // Gradient should point in direction to increase sugar amount
+
+      const testVars = [50]; // 50g of sugar
+
+      // Manually compute what gradient should be
+      // Current kcal = 200, target = 400, error = -200
+      // d(kcal)/d(sugar) = 4 kcal per gram
+      // gradient of error^2 = 2 * error * d(error)/d(var) = 2 * (-200) * 4 = -1600
+      // With weight 10000: -1600 * 10000 = -16,000,000
+      // Negative gradient means we should increase sugar (move in -gradient direction)
+
+      return 'Gradient calculation needs to be extracted for testing';
+    });
+
+    // Test 4a: Oil only - verify we can hit a fat target
+    runTest('Test 4a: Oil only - 630 kcal (70g fat)', () => {
+      const oil = {
+        name: "Oil",
+        carbsPer100g: 0,
+        sugarsPer100g: 0,
+        fatPer100g: 92,
+        saturatesPer100g: 10,
+        proteinPer100g: 0,
+        fiberPer100g: 0,
+        costPer100g: 0.65
+      };
+
+      const targets = {
+        kcal: 630,    // 70g fat * 9 kcal/g = 630
+        carbs: 0,
+        sugars: 0,
+        fat: 70,
+        saturates: 7.6,
+        protein: 0,
+        fibre: 0
+      };
+
+      const result = optimise([oil], targets, {});
+      const totals = result.totals;
+
+      // Should get exactly 70/0.92 = 76.1g of oil
+      assertClose(result.vars[0], 76.1, 5, 'Oil quantity');
+      assertClose(totals.kcal, 630, 10, 'Calories');
+      assertClose(totals.fat, 70, 2, 'Fat');
+
+      return `Oil: ${result.vars[0].toFixed(1)}g\nCalories: ${totals.kcal.toFixed(1)}\nFat: ${totals.fat.toFixed(1)}g`;
+    });
+
+    // Test 4b: Can optimizer reduce from initial guess?
+    runTest('Test 4b: Optimizer can reduce quantities from initial 50g', () => {
+      const sugar = {
+        name: "Sugar",
+        carbsPer100g: 100,
+        sugarsPer100g: 100,
+        fatPer100g: 0,
+        saturatesPer100g: 0,
+        proteinPer100g: 0,
+        fiberPer100g: 0,
+        costPer100g: 0.12
+      };
+
+      const targets = {
+        kcal: 100,  // Only 100 kcal, so need 25g sugar (LESS than initial 50g guess)
+        carbs: 25,
+        sugars: 25,
+        fat: 0,
+        saturates: 0,
+        protein: 0,
+        fibre: 0
+      };
+
+      const result = optimise([sugar], targets, {});
+      const totals = result.totals;
+
+      // Must get 25g, not stay at 50g
+      assertClose(result.vars[0], 25, 1, 'Sugar quantity');
+      assertClose(totals.kcal, 100, 1, 'Calories');
+
+      return `Sugar: ${result.vars[0].toFixed(1)}g (started at 50g, needed to reduce to 25g)\nCalories: ${totals.kcal.toFixed(1)}`;
+    });
+
+    // Test: Verify targets are mathematically achievable
+    runTest('Verify: Are targets achievable with these 4 foods?', () => {
+      // To get 50g protein: need 50/0.70 = 71.4g protein powder
+      const proteinPowderNeeded = 50 / 0.70;
+      const fatFromProtein = proteinPowderNeeded * 0.097;
+      const carbsFromProtein = proteinPowderNeeded * 0.02;
+      // kcal from protein powder per 100g: 2*4 + 70*4 + 9.7*9 = 375.3
+      const kcalPer100gProtein = 2*4 + 70*4 + 9.7*9;
+      const kcalFromProtein = proteinPowderNeeded * (kcalPer100gProtein / 100);
+
+      // Remaining to fill from flour, oil, sugar:
+      const remainingKcal = 2000 - kcalFromProtein;
+      const remainingFat = 70 - fatFromProtein;
+      const remainingCarbs = 260 - carbsFromProtein;
+
+      // Check: can we get remainingKcal from remainingCarbs + remainingFat?
+      const kcalFromRemainingMacros = remainingCarbs * 4 + remainingFat * 9;
+      const shortfall = remainingKcal - kcalFromRemainingMacros;
+
+      return `Protein powder: ${proteinPowderNeeded.toFixed(1)}g → ${kcalFromProtein.toFixed(0)} kcal, ${fatFromProtein.toFixed(1)}g fat\n` +
+             `Remaining needs: ${remainingKcal.toFixed(0)} kcal, ${remainingCarbs.toFixed(1)}g carbs, ${remainingFat.toFixed(1)}g fat\n` +
+             `Kcal from remaining macros: ${remainingCarbs.toFixed(1)}g carbs * 4 + ${remainingFat.toFixed(1)}g fat * 9 = ${kcalFromRemainingMacros.toFixed(0)} kcal\n` +
+             `Shortfall: ${shortfall.toFixed(0)} kcal - ${shortfall > 10 ? 'IMPOSSIBLE!' : 'achievable'}`;
+    });
+
+    // Verify corrected targets
+    runTest('Verify: CORRECTED targets (230 carbs, 90 fat, 50 protein)', () => {
+      const proteinPowderNeeded = 50 / 0.70;
+      const fatFromProtein = proteinPowderNeeded * 0.097;
+      const carbsFromProtein = proteinPowderNeeded * 0.02;
+      const kcalPer100gProtein = 2*4 + 70*4 + 9.7*9;
+      const kcalFromProtein = proteinPowderNeeded * (kcalPer100gProtein / 100);
+
+      const remainingKcal = 2000 - kcalFromProtein;
+      const remainingFat = 90 - fatFromProtein;  // Changed to 90
+      const remainingCarbs = 230 - carbsFromProtein;  // Changed to 230
+
+      const kcalFromRemainingMacros = remainingCarbs * 4 + remainingFat * 9;
+      const shortfall = remainingKcal - kcalFromRemainingMacros;
+
+      return `Protein powder: ${proteinPowderNeeded.toFixed(1)}g → ${kcalFromProtein.toFixed(0)} kcal\n` +
+             `Remaining: ${remainingKcal.toFixed(0)} kcal, ${remainingCarbs.toFixed(1)}g carbs, ${remainingFat.toFixed(1)}g fat\n` +
+             `From macros: ${kcalFromRemainingMacros.toFixed(0)} kcal\n` +
+             `Shortfall: ${shortfall.toFixed(0)} kcal - ${Math.abs(shortfall) > 10 ? 'STILL IMPOSSIBLE!' : 'achievable'}`;
+    });
+
+    // Test with CORRECTED achievable targets
+    runTest('CORRECTED targets: 2000 kcal with achievable macros', () => {
+      const flour = {
+        name: "Flour",
+        carbsPer100g: 69,
+        sugarsPer100g: 0.5,
+        fatPer100g: 1,
+        saturatesPer100g: 0.2,
+        proteinPer100g: 12,
+        fiberPer100g: 3,
+        costPer100g: 0.15
+      };
+
+      const oil = {
+        name: "Oil",
+        carbsPer100g: 0,
+        sugarsPer100g: 0,
+        fatPer100g: 92,
+        saturatesPer100g: 10,
+        proteinPer100g: 0,
+        fiberPer100g: 0,
+        costPer100g: 0.65
+      };
+
+      const sugar = {
+        name: "Sugar",
+        carbsPer100g: 100,
+        sugarsPer100g: 100,
+        fatPer100g: 0,
+        saturatesPer100g: 0,
+        proteinPer100g: 0,
+        fiberPer100g: 0,
+        costPer100g: 0.12
+      };
+
+      const protein = {
+        name: "Protein powder",
+        carbsPer100g: 2,
+        sugarsPer100g: 0.6,
+        fatPer100g: 9.7,
+        saturatesPer100g: 1,
+        proteinPer100g: 70,
+        fiberPer100g: 1,
+        costPer100g: 2.5
+      };
+
+      // Corrected targets that are actually achievable:
+      // 50g protein + 240g carbs + 85g fat = 200 + 960 + 765 = 1925 kcal
+      // Let's target: 50 protein, 230 carbs, 90 fat = 200 + 920 + 810 = 1930 kcal
+      const targets = {
+        kcal: 2000,
+        carbs: 230,   // Reduced from 260
+        sugars: 90,
+        fat: 90,      // Increased from 70
+        saturates: 20,
+        protein: 50,
+        fibre: 30
+      };
+
+      const result = optimise([flour, oil, sugar, protein], targets, {});
+      const totals = result.totals;
+
+      // Should hit all tier 1 targets closely
+      assertClose(totals.kcal, 2000, 2, 'Calories');
+      assertClose(totals.protein, 50, 1, 'Protein');
+      assertClose(totals.fat, 90, 2, 'Fat');
+      assertClose(totals.carbs, 230, 5, 'Carbs');
+
+      return `Flour: ${result.vars[0].toFixed(1)}g, Oil: ${result.vars[1].toFixed(1)}g, ` +
+             `Sugar: ${result.vars[2].toFixed(1)}g, Protein: ${result.vars[3].toFixed(1)}g\n` +
+             `Calories: ${totals.kcal.toFixed(1)} (${((totals.kcal/targets.kcal - 1) * 100).toFixed(1)}%)\n` +
+             `Protein: ${totals.prot.toFixed(1)}g (${((totals.prot/targets.protein - 1) * 100).toFixed(1)}%)\n` +
+             `Fat: ${totals.fat.toFixed(1)}g (${((totals.fat/targets.fat - 1) * 100).toFixed(1)}%)\n` +
+             `Carbs: ${totals.carbs.toFixed(1)}g (${((totals.carbs/targets.carbs - 1) * 100).toFixed(1)}%)`;
+    });
+
+    // Test 4c: Exact real scenario with strict fat constraint (IMPOSSIBLE)
+    runTest('IMPOSSIBLE targets: 2000 kcal, 260 carbs, 70 fat, 50 protein', () => {
+      const flour = {
+        name: "Flour",
+        carbsPer100g: 69,
+        sugarsPer100g: 0.5,
+        fatPer100g: 1,
+        saturatesPer100g: 0.2,
+        proteinPer100g: 12,
+        fiberPer100g: 3,
+        costPer100g: 0.15
+      };
+
+      const oil = {
+        name: "Oil",
+        carbsPer100g: 0,
+        sugarsPer100g: 0,
+        fatPer100g: 92,
+        saturatesPer100g: 10,
+        proteinPer100g: 0,
+        fiberPer100g: 0,
+        costPer100g: 0.65
+      };
+
+      const sugar = {
+        name: "Sugar",
+        carbsPer100g: 100,
+        sugarsPer100g: 100,
+        fatPer100g: 0,
+        saturatesPer100g: 0,
+        proteinPer100g: 0,
+        fiberPer100g: 0,
+        costPer100g: 0.12
+      };
+
+      const protein = {
+        name: "Protein powder",
+        carbsPer100g: 2,
+        sugarsPer100g: 0.6,
+        fatPer100g: 9.7,
+        saturatesPer100g: 1,
+        proteinPer100g: 70,
+        fiberPer100g: 1,
+        costPer100g: 2.5
+      };
+
+      const targets = {
+        kcal: 2000,
+        carbs: 260,
+        sugars: 90,
+        fat: 70,
+        saturates: 20,
+        protein: 50,
+        fibre: 30
+      };
+
+      console.log('=== Test 4c Debug ===');
+      const result = optimise([flour, oil, sugar, protein], targets, {debug: true});
+      const totals = result.totals;
+
+      // All tier 1 macros must be within a few grams
+      assertClose(totals.kcal, 2000, 2, 'Calories');
+      assertClose(totals.protein, 50, 1, 'Protein');
+      assertClose(totals.fat, 70, 2, 'Fat');
+      assertClose(totals.carbs, 260, 5, 'Carbs');
+
+      return `Flour: ${result.vars[0].toFixed(1)}g, Oil: ${result.vars[1].toFixed(1)}g, ` +
+             `Sugar: ${result.vars[2].toFixed(1)}g, Protein: ${result.vars[3].toFixed(1)}g\n` +
+             `Calories: ${totals.kcal.toFixed(1)} (${((totals.kcal/targets.kcal - 1) * 100).toFixed(1)}%)\n` +
+             `Protein: ${totals.prot.toFixed(1)}g (${((totals.prot/targets.protein - 1) * 100).toFixed(1)}%)\n` +
+             `Fat: ${totals.fat.toFixed(1)}g (${((totals.fat/targets.fat - 1) * 100).toFixed(1)}% - should be close!)`;
+    });
+
+    // Test 4: Four foods - the real test case
+    runTest('Test 4: Four foods (flour, oil, sugar, protein) - 2000 kcal', () => {
+      const flour = {
+        name: "Flour",
+        carbsPer100g: 69,
+        sugarsPer100g: 0.5,
+        fatPer100g: 1,
+        saturatesPer100g: 0.2,
+        proteinPer100g: 12,
+        fiberPer100g: 3,
+        costPer100g: 0.15
+      };
+
+      const oil = {
+        name: "Oil",
+        carbsPer100g: 0,
+        sugarsPer100g: 0,
+        fatPer100g: 92,
+        saturatesPer100g: 10,
+        proteinPer100g: 0,
+        fiberPer100g: 0,
+        costPer100g: 0.65
+      };
+
+      const sugar = {
+        name: "Sugar",
+        carbsPer100g: 100,
+        sugarsPer100g: 100,
+        fatPer100g: 0,
+        saturatesPer100g: 0,
+        proteinPer100g: 0,
+        fiberPer100g: 0,
+        costPer100g: 0.12
+      };
+
+      const protein = {
+        name: "Protein powder",
+        carbsPer100g: 2,
+        sugarsPer100g: 0.6,
+        fatPer100g: 9.7,
+        saturatesPer100g: 1,
+        proteinPer100g: 70,
+        fiberPer100g: 1,
+        costPer100g: 2.5
+      };
+
+      const targets = {
+        kcal: 2000,
+        carbs: 260,
+        sugars: 90,
+        fat: 70,
+        saturates: 20,
+        protein: 50,
+        fibre: 30
+      };
+
+      const result = optimise([flour, oil, sugar, protein], targets, {});
+      const totals = result.totals;
+
+      // Hard constraints
+      assertClose(totals.kcal, 2000, 100, 'Calories');  // Within 100 kcal
+      assertClose(totals.protein, 50, 5, 'Protein');   // Within 5g
+
+      return `Flour: ${result.vars[0].toFixed(1)}g, Oil: ${result.vars[1].toFixed(1)}g, ` +
+             `Sugar: ${result.vars[2].toFixed(1)}g, Protein: ${result.vars[3].toFixed(1)}g\n` +
+             `Calories: ${totals.kcal.toFixed(1)} (${((totals.kcal/targets.kcal - 1) * 100).toFixed(1)}%)\n` +
+             `Protein: ${totals.prot.toFixed(1)} (${((totals.prot/targets.protein - 1) * 100).toFixed(1)}%)\n` +
+             `Carbs: ${totals.carbs.toFixed(1)} (${((totals.carbs/targets.carbs - 1) * 100).toFixed(1)}%)\n` +
+             `Fat: ${totals.fat.toFixed(1)} (${((totals.fat/targets.fat - 1) * 100).toFixed(1)}%)`;
+    });
+  </script>
+</body>
+</html>

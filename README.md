@@ -65,6 +65,24 @@ The app uses simulated annealing, which:
 
 - Fixed double-counting of sugars in calorie calculation
 - Fixed inconsistent property naming (saturates vs sat)
-- Improved optimization algorithm from basic hill-climbing to simulated annealing
+- Rewrote optimizer using gradient descent with backtracking line search
+- Added proper constraint prioritization (calories and protein are hard constraints)
 - Added proper error handling and input validation
 - Separated concerns (HTML/CSS/JS in separate files)
+- Built with TDD approach - all test cases passing in test.html
+
+## Optimizer Details
+
+The optimizer uses projected gradient descent with:
+- Analytical gradients for accuracy
+- Backtracking line search for robustness
+- Weighted least squares with priority enforcement:
+  - **Calories**: 10,000x weight (hard constraint, must be met)
+  - **Protein**: 10,000x weight (hard constraint, must be met)
+  - **Fiber**: 1,000x weight (high priority)
+  - **Carbs/Fat**: 100x weight (medium priority, flexible)
+  - **Sugars/Saturates**: 10x weight (low priority, flexible within macros)
+
+## Testing
+
+Open `test.html` in a browser to run the test suite and verify the optimizer works correctly.

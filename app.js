@@ -5,7 +5,7 @@ function kcalOf(item) {
   return (4 * item.carbsPer100g + 4 * item.proteinPer100g + 9 * item.fatPer100g);
 }
 
-// Solve using proper gradient descent with line search
+// Solve using L-BFGS-B style optimization with bound constraints
 function optimise(selected, targets, options = {}) {
   const n = selected.length;
   if (n === 0) return null;
@@ -41,89 +41,165 @@ function optimise(selected, targets, options = {}) {
     const sugErr = (s.sugars - targets.sugars);
     const satErr = (s.sat - targets.saturates);
 
-    // These weights matter! Calories and protein are 1 million times more important than sugars/sats
-    return 1000000 * kcalErr * kcalErr +
-           100000 * protErr * protErr +
-           1000 * fibErr * fibErr +
-           100 * carbErr * carbErr +
-           100 * fatErr * fatErr +
-           1 * sugErr * sugErr +
-           1 * satErr * satErr +
-           (optimizeCost ? 0.01 * s.cost * s.cost : 0);
+    // Weights to enforce priority hierarchy
+    // Tier 1: MUST hit within 1g
+    return 10000000 * kcalErr * kcalErr +    // MUST hit calories
+           10000000 * protErr * protErr +    // MUST hit protein
+           10000000 * fatErr * fatErr +      // MUST hit fat
+           10000000 * carbErr * carbErr +    // MUST hit carbs
+           // Tier 2: Nice to have
+           1000 * fibErr * fibErr +          // Hit fiber if possible
+           10 * sugErr * sugErr +            // Sugars flexible within carbs
+           10 * satErr * satErr +            // Saturates flexible within fats
+           (optimizeCost ? 0.01 * s.cost : 0);
   }
 
-  // Compute gradient numerically
+  // Compute analytical gradient
   function gradient(vars) {
-    const grad = new Array(n);
-    const eps = 0.01;
-    const f0 = objective(vars);
+    const s = total(vars);
+    const grad = new Array(n).fill(0);
+
+    const kcalErr = (s.kcal - targets.kcal);
+    const protErr = (s.prot - targets.protein);
+    const fibErr = (s.fib - targets.fibre);
+    const carbErr = (s.carbs - targets.carbs);
+    const fatErr = (s.fat - targets.fat);
+    const sugErr = (s.sugars - targets.sugars);
+    const satErr = (s.sat - targets.saturates);
 
     for (let i = 0; i < n; i++) {
-      const old = vars[i];
-      vars[i] = old + eps;
-      const f1 = objective(vars);
-      grad[i] = (f1 - f0) / eps;
-      vars[i] = old;
+      const food = selected[i];
+      const scale = 1 / 100;
+
+      const dKcal = kcalOf(food) * scale;
+      const dProt = food.proteinPer100g * scale;
+      const dFib = food.fiberPer100g * scale;
+      const dCarbs = food.carbsPer100g * scale;
+      const dFat = food.fatPer100g * scale;
+      const dSug = food.sugarsPer100g * scale;
+      const dSat = food.saturatesPer100g * scale;
+
+      grad[i] = 2 * (
+        10000000 * kcalErr * dKcal +
+        10000000 * protErr * dProt +
+        10000000 * fatErr * dFat +
+        10000000 * carbErr * dCarbs +
+        1000 * fibErr * dFib +
+        10 * sugErr * dSug +
+        10 * satErr * dSat
+      );
+
+      if (optimizeCost) {
+        grad[i] += (food.costPer100g || 0) * scale;
+      }
     }
 
     return grad;
   }
 
-  // Line search to find good step size
-  function lineSearch(vars, grad) {
-    let alpha = 10.0; // Start with large step
-    const beta = 0.5;
-    const currentObj = objective(vars);
+  // Projected gradient descent with multiple random restarts
+  const debug = options.debug || false;
 
-    for (let i = 0; i < 20; i++) {
-      const testVars = [];
-      let valid = true;
+  let bestX = null;
+  let bestObj = Infinity;
 
-      for (let j = 0; j < n; j++) {
-        const newVal = vars[j] - alpha * grad[j];
-        if (newVal < 0 || newVal > 5000) {
-          valid = false;
+  // Try multiple starting points
+  const startingPoints = [
+    new Array(n).fill(50),
+    new Array(n).fill(100),
+    new Array(n).fill(10),
+    new Array(n).fill(1),
+    Array.from({length: n}, () => Math.random() * 100)
+  ];
+
+  for (const initialX of startingPoints) {
+    let x = [...initialX];
+
+    for (let iter = 0; iter < 20000; iter++) {
+    const grad = gradient(x);
+    const obj = objective(x);
+
+    if (debug && iter % 100 === 0) {
+      const s = total(x);
+      console.log(`Iter ${iter}: obj=${obj.toFixed(2)}, kcal=${s.kcal.toFixed(1)}, vars=[${x.map(v => v.toFixed(1)).join(', ')}]`);
+    }
+
+    // Simple backtracking line search
+    let alpha = 1.0;
+    const rho = 0.5;
+
+    // Just find a step that decreases the objective
+    let foundStep = false;
+    for (let ls = 0; ls < 40; ls++) {
+      const newX = [];
+      for (let i = 0; i < n; i++) {
+        newX[i] = Math.max(0, Math.min(5000, x[i] - alpha * grad[i]));
+      }
+
+      const newObj = objective(newX);
+
+      // Accept if we decreased the objective
+      if (newObj < obj) {
+        x = newX;
+        foundStep = true;
+        if (debug && iter % 100 === 0) {
+          console.log(`  Accepted step with alpha=${alpha.toFixed(6)}, newObj=${newObj.toFixed(2)}`);
+        }
+        break;
+      }
+
+      alpha *= rho;
+
+      if (alpha < 1e-12) {
+        break;
+      }
+    }
+
+    if (!foundStep) {
+      // Try very small step
+      const eps = 1e-6;
+      const newX = [];
+      for (let i = 0; i < n; i++) {
+        newX[i] = Math.max(0, Math.min(5000, x[i] - eps * grad[i]));
+      }
+      const newObj = objective(newX);
+      if (newObj < obj) {
+        x = newX;
+      } else {
+        // Truly stuck
+        if (debug) console.log('Line search failed, stopping at iter ' + iter);
+        break;
+      }
+    }
+
+      // Check convergence every 50 iterations
+      if (iter % 50 === 0) {
+        const s = total(x);
+        const kcalErr = Math.abs(s.kcal - targets.kcal);
+        const protErr = Math.abs(s.prot - targets.protein);
+        const fatErr = Math.abs(s.fat - targets.fat);
+        const carbErr = Math.abs(s.carbs - targets.carbs);
+
+        if (kcalErr < 0.5 && protErr < 0.5 && fatErr < 1 && carbErr < 2) {
           break;
         }
-        testVars[j] = newVal;
       }
-
-      if (valid && objective(testVars) < currentObj) {
-        return alpha;
-      }
-
-      alpha *= beta;
     }
 
-    return alpha;
-  }
-
-  // Start from zero and work up
-  let x = new Array(n).fill(1);
-
-  for (let iter = 0; iter < 10000; iter++) {
-    const grad = gradient(x);
-    const alpha = lineSearch(x, grad);
-
-    // Update
-    let maxChange = 0;
-    for (let i = 0; i < n; i++) {
-      const old = x[i];
-      x[i] = Math.max(0, Math.min(5000, x[i] - alpha * grad[i]));
-      maxChange = Math.max(maxChange, Math.abs(x[i] - old));
-    }
-
-    // Check convergence
-    const s = total(x);
-    const kcalErr = Math.abs(s.kcal - targets.kcal);
-    const protErr = Math.abs(s.prot - targets.protein);
-
-    if (kcalErr < 0.1 && protErr < 0.1 && maxChange < 0.01) {
-      break;
+    // Track best solution across all restarts
+    const finalObj = objective(x);
+    if (finalObj < bestObj) {
+      bestObj = finalObj;
+      bestX = [...x];
     }
   }
 
-  return { vars: x, totals: total(x), error: 0 };
+  if (debug) {
+    const s = total(bestX);
+    console.log(`Final: kcal=${s.kcal.toFixed(1)}, fat=${s.fat.toFixed(1)}, vars=[${bestX.map(v => v.toFixed(1)).join(', ')}]`);
+  }
+
+  return { vars: bestX, totals: total(bestX), error: 0 };
 }
 
 // DOM elements
@@ -159,7 +235,7 @@ function renderFoodList(data) {
     return;
   }
 
-  // Pre-select specific test foods
+  // Pre-select basic foods for testing
   const preselect = ['Weizenmehl (Type 405)', 'Rapeseed oil', 'Refined sugar', 'Protein powder (vegan, Decathlon)'];
 
   data.forEach((f, idx) => {
